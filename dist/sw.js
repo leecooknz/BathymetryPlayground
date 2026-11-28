@@ -1,4 +1,5 @@
-const CACHE_NAME = 'bathymetry-playground-v4';
+const CACHE_PREFIX = 'bathymetry-playground-';
+const CACHE_NAME = CACHE_PREFIX + 'v5';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -13,18 +14,37 @@ const APP_SHELL = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const entries = await Promise.all(APP_SHELL.map(async path => {
+      const response = await fetch(path, { cache: 'reload' });
+      const finalUrl = new URL(response.url);
+      const aliases = path === '/conference.html' ? ['/conference', '/conference/']
+        : path === '/index.html' ? ['/']
+        : path === '/' ? ['/index.html'] : [];
+      if (!response.ok || finalUrl.origin !== self.location.origin ||
+          ![path, ...aliases].includes(finalUrl.pathname)) {
+        throw new Error('Could not cache ' + path);
+      }
+      // A followed redirect cannot be replayed as a navigation response.
+      const saved = response.redirected
+        ? new Response(await response.blob(), {
+            headers: { 'Content-Type': response.headers.get('Content-Type') || 'text/html; charset=utf-8' }
+          })
+        : response;
+      return [path, saved];
+    }));
+    await Promise.all(entries.map(([path, response]) => cache.put(path, response)));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
       .then(names => Promise.all(
-        names.filter(name => name !== CACHE_NAME).map(name => caches.delete(name))
+        names.filter(name => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
+          .map(name => caches.delete(name))
       ))
       .then(() => self.clients.claim())
   );
@@ -37,22 +57,17 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(request).then(cached => {
-      if (cached) return cached;
-
-      return fetch(request).then(response => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
-        }
-        return response;
-      }).catch(() => {
-        if (request.mode === 'navigate') {
-          return caches.match('/index.html').then(page => page || caches.match('/'));
-        }
-        return new Response('', { status: 503, statusText: 'Offline' });
-      });
-    })
-  );
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).catch(async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const path = ['/conference', '/conference/'].includes(url.pathname)
+        ? '/conference.html' : url.pathname;
+      return (await cache.match(path)) ||
+        new Response('Offline. Reconnect and try again.', { status: 503 });
+    }));
+  } else if (APP_SHELL.includes(url.pathname)) {
+    event.respondWith(caches.open(CACHE_NAME)
+      .then(cache => cache.match(request))
+      .then(cached => cached || fetch(request)));
+  }
 });
