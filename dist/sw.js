@@ -1,7 +1,8 @@
-const CACHE_NAME = 'bathymetry-playground-v3';
+const CACHE_NAME = 'bathymetry-playground-v4';
 const APP_SHELL = [
   '/',
   '/index.html',
+  '/conference.html',
   '/style.css',
   '/app.js',
   '/install.js',
